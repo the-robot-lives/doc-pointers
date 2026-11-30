@@ -89,14 +89,33 @@ defmodule DocPointers.MCP.Runtime do
     end
   end
 
+  # Loopback by default; hosted deployments set DOC_POINTERS_BIND=0.0.0.0 so
+  # the cluster Service can reach the pod (auth then comes via
+  # DOC_POINTERS_AUTH_URL / DOC_POINTERS_AUTH_TOKEN — see DocPointers.MCP.Auth).
+  defp bind_ip do
+    case System.get_env("DOC_POINTERS_BIND") do
+      nil ->
+        @loopback
+
+      "0.0.0.0" ->
+        {0, 0, 0, 0}
+
+      other ->
+        case :inet.parse_address(String.to_charlist(other)) do
+          {:ok, ip} -> ip
+          _ -> @loopback
+        end
+    end
+  end
+
   def start_http!(port) do
     children = [
       DocPointers.MCP,
       {Bandit,
-       plug: {Noizu.MCP.Transport.StreamableHTTP.Plug, server: DocPointers.MCP},
+       plug: {DocPointers.MCP.HTTPPlug, server: DocPointers.MCP},
        scheme: :http,
        port: port,
-       ip: @loopback}
+       ip: bind_ip()}
     ]
 
     {:ok, _pid} =

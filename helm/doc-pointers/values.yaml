@@ -1,0 +1,46 @@
+replicas: 1
+
+image:
+  repository: ops.noizu.com/doc-pointers/app
+  tag: ""          # CI bumps to sha-<sha>; never :latest
+  pullPolicy: Always
+
+port: 4242
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 250m
+    memory: 256Mi
+
+# Read-only hosted instance: writes off (default), store seeded from
+# pointersConfigMap when set. Leave empty to run with an empty store.
+pointersConfigMap: ""
+
+# Synced by the InfisicalSecret template from Infisical path /apps/doc-pointers.
+# Expected keys (env names, consumed by DocPointers.MCP.Auth):
+#   DOC_POINTERS_AUTH_URL         e.g. https://agentonomi.com/api/mcp/token
+#   DOC_POINTERS_AUTH_CACHE_TTL   optional, seconds (default 300)
+secrets:
+  name: doc-pointers-secrets
+  infisical:
+    enabled: true
+    projectSlug: k8-infra
+    envSlug: prod
+    secretsPath: /apps/doc-pointers
+    credentialsSecret: universal-auth-credentials
+    credentialsNamespace: infra
+
+ingress:
+  enabled: true
+  className: nginx
+  host: doc-pointers.agentonomi.com
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/proxy-body-size: 4m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+
+tls:
+  secretName: doc-pointers-agentonomi-tls

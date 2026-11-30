@@ -1,0 +1,59 @@
+{{- $fullname := "doc-pointers" -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: {{ $fullname }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      app: {{ $fullname }}
+  template:
+    metadata:
+      labels:
+        app: {{ $fullname }}
+    spec:
+      containers:
+      - name: mcp
+        image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        ports:
+        - containerPort: {{ .Values.port }}
+        env:
+        - name: DOC_POINTERS_BIND
+          value: "0.0.0.0"
+        - name: DOC_POINTERS_PORT
+          value: {{ .Values.port | quote }}
+        # Hosted instance is read-only: writes stay off (no DOC_POINTERS_MCP_WRITES).
+        envFrom:
+        - secretRef:
+            name: {{ .Values.secrets.name }}
+        resources:
+          {{- toYaml .Values.resources | nindent 10 }}
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: {{ .Values.port }}
+          initialDelaySeconds: 15
+          periodSeconds: 30
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: {{ .Values.port }}
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        {{- if .Values.pointersConfigMap }}
+        volumeMounts:
+        - name: pointers
+          mountPath: /data/.meta
+          readOnly: true
+        {{- end }}
+      {{- if .Values.pointersConfigMap }}
+      volumes:
+      - name: pointers
+        configMap:
+          name: {{ .Values.pointersConfigMap }}
+      {{- end }}
