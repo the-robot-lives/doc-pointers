@@ -9,12 +9,28 @@ defmodule DocPointers.MCP.Auth do
       still applies to local use.
     * **delegated** — `DOC_POINTERS_AUTH_URL` set (e.g.
       `https://agentonomi.com/api/mcp/token`). The presented `Authorization:
-      Bearer <token>` header is forwarded to that endpoint; a 2xx means the
-      token is an active agentonomi MCP API key / minted MCP JWT, so the
-      hosted doc-pointers instance accepts the SAME credential set as every
-      other agentonomi MCP surface (one key → JWT bootstrap, no second
-      credential system). Validations are cached by SHA-256(token) for
-      `DOC_POINTERS_AUTH_CACHE_TTL` seconds (default 300) in an ETS table.
+      Bearer <token>` header (or `x-api-key`) is validated against the
+      agentonomi platform so the hosted doc-pointers instance accepts the
+      SAME credential set as every other agentonomi MCP surface (one key →
+      JWT bootstrap, no second credential system). Two platform endpoints are
+      probed, in order:
+
+        1. **Primary — `POST /api/mcp/browser-bootstrap`** (body
+           `{"key": <token>}`). Same `MCPApiKeys.verify_api_key/1` validation
+           as the token endpoint, but NOT gated behind `LegacyKeys.mint_enabled?`
+           — that flag retires key MINTING, and validation is not minting.
+           Derived from `DOC_POINTERS_AUTH_URL` (`/api/mcp/token` →
+           `/api/mcp/browser-bootstrap`) or set explicitly via
+           `DOC_POINTERS_AUTH_BOOTSTRAP_URL`; only probed when the pattern
+           matches (or is explicit), so custom validation URLs are never
+           probed with a `{"key": …}` body.
+        2. **Fallback — `POST /api/mcp/token`** (Bearer header, empty body).
+           Kept for platforms where the bootstrap route is absent. Note this
+           endpoint answers 410 when the platform has key minting disabled.
+
+      Either answering 2xx accepts the request. Validations are cached by
+      SHA-256(token) for `DOC_POINTERS_AUTH_CACHE_TTL` seconds (default 300)
+      in an ETS table.
     * **static** — `DOC_POINTERS_AUTH_TOKEN` set (comma-separated allowlist).
       Constant-time comparison; for a pinned service key when delegating to
       the platform is not wanted.
@@ -64,7 +80,8 @@ defmodule DocPointers.MCP.Auth do
           do: conn,
           else: unauthorized(conn)
 
-      _ -> unauthorized(conn)
+      _ ->
+        unauthorized(conn)
     end
   end
 
@@ -75,7 +92,8 @@ defmodule DocPointers.MCP.Auth do
       token when is_binary(token) and token != "" ->
         if authorized?(token), do: conn, else: unauthorized(conn)
 
-      _ -> unauthorized(conn)
+      _ ->
+        unauthorized(conn)
     end
   end
 
@@ -92,31 +110,84 @@ defmodule DocPointers.MCP.Auth do
   end
 
   defp validate_remote!(key, token) do
-    url = System.get_env("DOC_POINTERS_AUTH_URL")
+    if validate_via_bootstrap?(token) or validate_via_token_endpoint?(token) do
+      :ets.insert(@cache_table, {key, now() + cache_ttl()})
+      true
+    else
+      false
+    end
+  end
 
-    headers = [
-      {"authorization", "Bearer " <> token},
-      {"content-type", "application/json"}
-    ]
+  # Primary: the unauthenticated-but-rate-limited browser-bootstrap exchange
+  # (`POST /api/mcp/browser-bootstrap`, body {"key": …}). Same MCPApiKeys
+  # validation as the token endpoint, but NOT gated behind
+  # LegacyKeys.mint_enabled? — that flag retires key MINTING; validation is
+  # not minting, and the token endpoint answers 410 when the flag is off.
+  defp validate_via_bootstrap?(token) do
+    case bootstrap_url() do
+      url when is_binary(url) and url != "" ->
+        post_valid?(url, [{"content-type", "application/json"}], Jason.encode!(%{key: token}))
 
-    body = Jason.encode!(%{})
+      _ ->
+        false
+    end
+  end
+
+  # Fallback: the delegated token endpoint (`POST /api/mcp/token`, Bearer
+  # header). 2xx = valid; 410/401 (mint disabled / invalid key) = rejected
+  # by this path.
+  defp validate_via_token_endpoint?(token) do
+    case System.get_env("DOC_POINTERS_AUTH_URL") do
+      url when is_binary(url) and url != "" ->
+        headers = [
+          {"authorization", "Bearer " <> token},
+          {"content-type", "application/json"}
+        ]
+
+        post_valid?(url, headers, Jason.encode!(%{}))
+
+      _ ->
+        false
+    end
+  end
+
+  # Explicit `DOC_POINTERS_AUTH_BOOTSTRAP_URL` wins; otherwise derive the
+  # bootstrap route from the token endpoint. Only used when the pattern
+  # matches, so a custom validation URL is never probed with a {"key": …} body.
+  defp bootstrap_url do
+    case System.get_env("DOC_POINTERS_AUTH_BOOTSTRAP_URL") do
+      u when is_binary(u) and u != "" ->
+        u
+
+      _ ->
+        case System.get_env("DOC_POINTERS_AUTH_URL") do
+          u when is_binary(u) ->
+            derived = String.replace_trailing(u, "/api/mcp/token", "/api/mcp/browser-bootstrap")
+            if derived == u, do: nil, else: derived
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  defp post_valid?(url, headers, body) do
+    # httpc requires charlist header tuples ({[char], [char]}); binaries fail
+    # with {:headers_error, :invalid_field}.
+    headers = Enum.map(headers, fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end)
 
     result =
       :httpc.request(
         :post,
         {to_charlist(url), headers, ~c"application/json", body},
         [ssl: verify_ssl()],
-        [timeout: 5_000, recv_timeout: 5_000]
+        timeout: 5_000,
+        recv_timeout: 5_000
       )
 
     case result do
-      {:ok, {{_, status, _}, _, _}} when status in 200..299 ->
-        ttl = cache_ttl()
-        :ets.insert(@cache_table, {key, now() + ttl})
-        true
-
-      _ ->
-        false
+      {:ok, {{_, status, _}, _, _}} when status in 200..299 -> true
+      _ -> false
     end
   catch
     _, _ -> false
@@ -132,11 +203,14 @@ defmodule DocPointers.MCP.Auth do
 
   defp cache_ttl do
     case System.get_env("DOC_POINTERS_AUTH_CACHE_TTL") do
-      nil -> @default_cache_ttl
-      v -> case Integer.parse(v) do
-        {n, ""} when n > 0 -> n
-        _ -> @default_cache_ttl
-      end
+      nil ->
+        @default_cache_ttl
+
+      v ->
+        case Integer.parse(v) do
+          {n, ""} when n > 0 -> n
+          _ -> @default_cache_ttl
+        end
     end
   end
 
