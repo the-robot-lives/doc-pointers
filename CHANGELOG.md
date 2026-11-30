@@ -3,7 +3,7 @@
 Dated work log — newest first. One line per landed change, extended in place as it progresses (` → develop`, ` → stage`, ` → main`).
 
 ## 2026-11-30
-- feat(mcp): hosted MCP deployment — delegated bearer auth, Dockerfile, vendored helm chart; fix(mcp-auth): browser-bootstrap primary, token endpoint fallback (#32) → develop
+- feat(mcp): hosted MCP deployment — delegated bearer auth, Dockerfile, vendored helm chart; fix(mcp-auth): browser-bootstrap primary, token endpoint fallback (#32) → develop → main (#33)
 ## 2026-10-28
 - docs: add AGENT-README.md (agent orientation)
 
