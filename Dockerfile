@@ -14,7 +14,9 @@ RUN mix deps.get
 COPY lib lib
 RUN mix compile
 
-FROM erlang:28-alpine
+# Runtime keeps the elixir image: the CMD runs a mix task, and the bare
+# erlang image ships no mix binary (robot-review ❌ on PR #32).
+FROM elixir:1.18.4-otp-28-alpine
 
 # Library-style app (no mix release); ship the prod _build + deps and run the
 # Mix task directly. DOC_POINTERS_ROOT defaults to /data (store mount).
