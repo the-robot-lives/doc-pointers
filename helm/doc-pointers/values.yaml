@@ -2,7 +2,7 @@ replicas: 1
 
 image:
   repository: ops.noizu.com/doc-pointers/app
-  tag: ""          # CI bumps to sha-<sha>; never :latest
+  tag: "sha-eaf523d"  # manual bump (no CI workflow yet); never :latest
   pullPolicy: Always
 
 port: 4242
