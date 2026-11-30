@@ -16,6 +16,10 @@ spec:
       labels:
         app: {{ $fullname }}
     spec:
+      imagePullSecrets:
+        # ops.noizu.com scopes projects private by default; the cluster pulls
+        # every other app (agent-kit, npl-mcp) with this shared secret.
+        - name: ops-registry-secret
       containers:
       - name: mcp
         image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
