@@ -94,8 +94,12 @@ defmodule DocPointers.MCP.Runtime do
   # DOC_POINTERS_AUTH_URL / DOC_POINTERS_AUTH_TOKEN — see DocPointers.MCP.Auth).
   defp bind_ip do
     case System.get_env("DOC_POINTERS_BIND") do
-      nil -> @loopback
-      "0.0.0.0" -> {0, 0, 0, 0}
+      nil ->
+        @loopback
+
+      "0.0.0.0" ->
+        {0, 0, 0, 0}
+
       other ->
         case :inet.parse_address(String.to_charlist(other)) do
           {:ok, ip} -> ip
