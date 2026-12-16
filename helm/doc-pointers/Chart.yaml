@@ -1,0 +1,11 @@
+apiVersion: v2
+name: doc-pointers
+description: "Hosted doc-pointers MCP server (agentonomi.com authenticated)"
+version: 0.1.0
+appVersion: "0.1.0"
+type: application
+maintainers:
+  - name: Keith Brings
+    email: keith.brings@noizu.com
+sources:
+  - https://github.com/the-robot-lives/doc-pointers

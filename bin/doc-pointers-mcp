@@ -1,0 +1,116 @@
+#!/bin/sh
+set -eu
+
+# Resolve symlinks so installs like ~/.local/bin/doc-pointers-mcp ->
+# ~/.local/share/doc-pointers/bin/doc-pointers-mcp locate the sibling release/.
+SELF="$0"
+while [ -L "$SELF" ]; do
+  LINK="$(readlink "$SELF")"
+  case "$LINK" in
+    /*) SELF="$LINK" ;;
+    *)  SELF="$(dirname "$SELF")/$LINK" ;;
+  esac
+done
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$SELF")" && pwd)"
+DIST_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+
+MODE="stdio"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --http|http|server)
+      MODE="http"
+      shift
+      ;;
+    --stdio|stdio)
+      MODE="stdio"
+      shift
+      ;;
+    --root)
+      if [ "$#" -lt 2 ]; then
+        echo "doc-pointers-mcp: --root requires a path argument" >&2
+        exit 2
+      fi
+      export DOC_POINTERS_ROOT="$2"
+      shift 2
+      ;;
+    --root=*)
+      export DOC_POINTERS_ROOT="${1#--root=}"
+      shift
+      ;;
+    --port)
+      if [ "$#" -lt 2 ]; then
+        echo "doc-pointers-mcp: --port requires an integer argument" >&2
+        exit 2
+      fi
+      export DOC_POINTERS_PORT="$2"
+      shift 2
+      ;;
+    --port=*)
+      export DOC_POINTERS_PORT="${1#--port=}"
+      shift
+      ;;
+    --write|-w)
+      export DOC_POINTERS_MCP_WRITES="1"
+      shift
+      ;;
+    --help|-h)
+      cat >&2 <<'EOF'
+Usage: doc-pointers-mcp [OPTIONS]
+
+Run the standalone doc-pointers MCP server (stdio by default; zero Elixir/Mix required).
+
+Options:
+  --root PATH     Project root for .meta/pointers.yaml (default: DOC_POINTERS_ROOT or cwd)
+  --write, -w     Enable write tools (generate/update) without confirm=true
+  --http          Run Streamable HTTP server on 127.0.0.1 instead of stdio
+  --port PORT     HTTP port when --http is set (default: 4242 or DOC_POINTERS_PORT)
+  -h, --help      Show this help message
+
+Environment:
+  DOC_POINTERS_ROOT         Default project root when --root is not passed
+  DOC_POINTERS_MCP_WRITES   Set to 1 to enable write tools
+  DOC_POINTERS_PORT         Default HTTP port when --http is set
+  DOC_POINTERS_RELEASE_BIN  Override path to the OTP release bin/doc_pointers binary
+EOF
+      exit 0
+      ;;
+    *)
+      echo "doc-pointers-mcp: unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+RELEASE_BIN=""
+if [ -n "${DOC_POINTERS_RELEASE_BIN:-}" ] && [ -x "${DOC_POINTERS_RELEASE_BIN}" ]; then
+  RELEASE_BIN="$DOC_POINTERS_RELEASE_BIN"
+elif [ -x "$DIST_DIR/release/bin/doc_pointers" ]; then
+  RELEASE_BIN="$DIST_DIR/release/bin/doc_pointers"
+elif [ -x "$DIST_DIR/_build/prod/rel/doc_pointers/bin/doc_pointers" ]; then
+  RELEASE_BIN="$DIST_DIR/_build/prod/rel/doc_pointers/bin/doc_pointers"
+fi
+
+if [ -n "$RELEASE_BIN" ]; then
+  export RELEASE_DISTRIBUTION=none
+  if [ "$MODE" = "http" ]; then
+    exec "$RELEASE_BIN" eval "DocPointers.Release.mcp_server()"
+  else
+    exec "$RELEASE_BIN" eval "DocPointers.Release.mcp_stdio()"
+  fi
+fi
+
+# Development checkout fallback when running directly from a git clone without a built release.
+if [ -f "$DIST_DIR/mix.exs" ] && command -v mix >/dev/null 2>&1; then
+  cd "$DIST_DIR"
+  if [ "$MODE" = "http" ]; then
+    exec mix doc_pointers.mcp.server
+  else
+    exec mix doc_pointers.mcp.stdio
+  fi
+fi
+
+echo "doc-pointers-mcp: bundled OTP release not found under $DIST_DIR/release/bin/doc_pointers" >&2
+echo "Run 'make standalone-package' or download a prebuilt archive from GitHub Releases." >&2
+exit 1
