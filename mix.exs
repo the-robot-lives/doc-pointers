@@ -9,7 +9,19 @@ defmodule DocPointers.MixProject do
       start_permanent: Mix.env() == :prod,
       # Gate = floor(acceptance line coverage) - 5; CI enforces it via `mix test --cover`.
       test_coverage: [summary: [threshold: 61]],
-      deps: deps()
+      deps: deps(),
+      releases: releases()
+    ]
+  end
+
+  defp releases do
+    [
+      doc_pointers: [
+        include_executables_for: [:unix],
+        include_erts: true,
+        applications: [runtime_tools: :permanent],
+        steps: [:assemble, :tar]
+      ]
     ]
   end
 

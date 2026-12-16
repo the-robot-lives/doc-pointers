@@ -1,0 +1,150 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional existing release tag to attach archives to (leave blank for build-only artifact run)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: standalone ${{ matrix.target_os }}-${{ matrix.target_arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target_os: darwin
+            target_arch: arm64
+          - os: ubuntu-latest
+            target_os: linux
+            target_arch: amd64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Erlang and Elixir
+        id: beam
+        uses: erlef/setup-beam@v1
+        with:
+          version-file: .tool-versions
+          version-type: strict
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Mix prod deps and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build/prod
+          key: ${{ runner.os }}-mix-prod-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-mix-prod-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install prod Elixir dependencies
+        env:
+          MIX_ENV: prod
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get --only prod
+
+      - name: Build standalone package
+        run: make standalone-package OS=${{ matrix.target_os }} ARCH=${{ matrix.target_arch }}
+
+      - name: Smoke-test standalone archive without Elixir/Mix on PATH
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf "dist/doc-pointers-${{ matrix.target_os }}-${{ matrix.target_arch }}.tar.gz" -C "$tmp"
+          pkg="$tmp/doc-pointers-${{ matrix.target_os }}-${{ matrix.target_arch }}"
+          sample="$tmp/sample"
+          mkdir -p "$sample"
+          PATH="/usr/bin:/bin" "$pkg/bin/doc-pointers" --help >/dev/null
+          PATH="/usr/bin:/bin" "$pkg/bin/doc-pointers-mcp" --help >/dev/null
+          PATH="/usr/bin:/bin" "$pkg/bin/doc-pointers" build --root "$sample" >/dev/null
+
+      - name: Upload standalone archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: doc-pointers-${{ matrix.target_os }}-${{ matrix.target_arch }}
+          path: dist/doc-pointers-${{ matrix.target_os }}-${{ matrix.target_arch }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Checksums and GitHub Release
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download standalone archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: doc-pointers-*
+          merge-multiple: true
+          path: dist
+
+      - name: Generate SHA256SUMS
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum doc-pointers-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload SHA256SUMS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: doc-pointers-checksums
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "$RELEASE_TAG" \
+              --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" \
+            dist/doc-pointers-*.tar.gz \
+            dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber

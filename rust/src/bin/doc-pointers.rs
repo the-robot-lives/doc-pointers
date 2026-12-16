@@ -3006,20 +3006,80 @@ fn backend_reconcile(root: &Path, records: &[Value], write: bool) -> Result<bool
         .ok_or_else(|| "backend reconcile omitted changed flag".to_string())
 }
 
-fn backend_request(root: &Path, request: &Value) -> Result<Value, String> {
-    let project = env::var_os("DOC_POINTERS_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(built_project_path);
-    if !project.join("mix.exs").is_file() {
+#[derive(Debug, PartialEq, Eq)]
+enum BackendTarget {
+    Release(PathBuf),
+    MixProject(PathBuf),
+}
+
+fn resolve_backend(
+    release_bin_env: Option<PathBuf>,
+    home_env: Option<PathBuf>,
+    exe_path: Option<PathBuf>,
+    built_project: PathBuf,
+) -> Result<BackendTarget, String> {
+    if let Some(bin) = release_bin_env.filter(|path| path.is_file()) {
+        return Ok(BackendTarget::Release(bin));
+    }
+    if let Some(home) = home_env {
+        let bundled = home.join("release/bin/doc_pointers");
+        if bundled.is_file() {
+            return Ok(BackendTarget::Release(bundled));
+        }
+        let direct = home.join("bin/doc_pointers");
+        if direct.is_file() {
+            return Ok(BackendTarget::Release(direct));
+        }
+        if home.join("mix.exs").is_file() {
+            return Ok(BackendTarget::MixProject(home));
+        }
         return Err(format!(
-            "Elixir backend not found at {}; set DOC_POINTERS_HOME to the doc-pointers checkout",
-            project.display()
+            "Elixir backend not found at {}; set DOC_POINTERS_RELEASE_BIN or DOC_POINTERS_HOME",
+            home.display()
         ));
     }
-    let mut child = Command::new("mix")
-        .args(["doc_pointers.cli", "--root"])
-        .arg(root)
-        .current_dir(&project)
+    if let Some(exe) = exe_path {
+        let resolved_exe = fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(dist_dir) = resolved_exe.parent().and_then(Path::parent) {
+            let sibling_release = dist_dir.join("release/bin/doc_pointers");
+            if sibling_release.is_file() {
+                return Ok(BackendTarget::Release(sibling_release));
+            }
+        }
+    }
+    if built_project.join("mix.exs").is_file() {
+        return Ok(BackendTarget::MixProject(built_project));
+    }
+    Err(format!(
+        "Elixir backend not found at {}; install a standalone release archive or set DOC_POINTERS_HOME to the doc-pointers checkout",
+        built_project.display()
+    ))
+}
+
+fn backend_request(root: &Path, request: &Value) -> Result<Value, String> {
+    let target = resolve_backend(
+        env::var_os("DOC_POINTERS_RELEASE_BIN").map(PathBuf::from),
+        env::var_os("DOC_POINTERS_HOME").map(PathBuf::from),
+        env::current_exe().ok(),
+        built_project_path(),
+    )?;
+    let mut command = match target {
+        BackendTarget::Release(release_bin) => {
+            let mut cmd = Command::new(release_bin);
+            cmd.args(["eval", "DocPointers.Release.cli()"])
+                .env("DOC_POINTERS_ROOT", root)
+                .env("RELEASE_DISTRIBUTION", "none");
+            cmd
+        }
+        BackendTarget::MixProject(project) => {
+            let mut cmd = Command::new("mix");
+            cmd.args(["doc_pointers.cli", "--root"])
+                .arg(root)
+                .current_dir(&project);
+            cmd
+        }
+    };
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -4426,5 +4486,56 @@ mod tests {
         assert!(skip_file_name("package-lock.json"));
         assert!(!skip_file_name("main.js"));
         assert!(!skip_file_name("lib.rs"));
+    }
+
+    #[test]
+    fn resolve_backend_prefers_standalone_release_and_falls_back_to_mix() {
+        let dir = env::temp_dir().join(format!(
+            "doc_pointers_backend_resolve_{}",
+            Uuid::new_v4()
+        ));
+        let bin_dir = dir.join("bin");
+        let release_bin = dir.join("release/bin/doc_pointers");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(release_bin.parent().unwrap()).unwrap();
+        let fake_exe = bin_dir.join("doc-pointers");
+        fs::write(&fake_exe, "").unwrap();
+        fs::write(&release_bin, "").unwrap();
+
+        let mix_dir = dir.join("checkout");
+        fs::create_dir_all(&mix_dir).unwrap();
+        fs::write(mix_dir.join("mix.exs"), "").unwrap();
+
+        // 1. Explicit DOC_POINTERS_RELEASE_BIN wins
+        assert_eq!(
+            resolve_backend(
+                Some(release_bin.clone()),
+                Some(mix_dir.clone()),
+                Some(fake_exe.clone()),
+                mix_dir.clone()
+            ),
+            Ok(BackendTarget::Release(release_bin.clone()))
+        );
+
+        // 2. Sibling release/bin/doc_pointers next to bin/doc-pointers (standalone tarball)
+        let canonical_release = fs::canonicalize(&release_bin).unwrap();
+        assert_eq!(
+            resolve_backend(None, None, Some(fake_exe.clone()), mix_dir.clone()),
+            Ok(BackendTarget::Release(canonical_release))
+        );
+
+        // 3. DOC_POINTERS_HOME pointing to a release root
+        assert_eq!(
+            resolve_backend(None, Some(dir.clone()), None, mix_dir.clone()),
+            Ok(BackendTarget::Release(release_bin.clone()))
+        );
+
+        // 4. Fallback to mix.exs when no sibling release exists
+        assert_eq!(
+            resolve_backend(None, None, None, mix_dir.clone()),
+            Ok(BackendTarget::MixProject(mix_dir.clone()))
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
