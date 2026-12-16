@@ -27,3 +27,6 @@ doc_pointers-*.tar
 
 # Rust CLI build artifacts
 /rust/target/
+
+# Standalone release packages
+/dist/
