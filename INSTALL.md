@@ -17,12 +17,17 @@ Installs into `~/.local/share/doc-pointers` and links `doc-pointers` + `doc-poin
 
 ```sh
 sh -eu -c '
+  [ -n "${HOME:-}" ] || { echo "HOME is not set" >&2; exit 1; }
   OS="$(uname -s | tr "[:upper:]" "[:lower:]")"
   ARCH="$(uname -m)"
   case "$ARCH" in
     x86_64)        ARCH="amd64" ;;
     arm64|aarch64) ARCH="arm64" ;;
-    *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+    *) echo "Unsupported arch: $ARCH (build from source with: make standalone-package)" >&2; exit 1 ;;
+  esac
+  case "${OS}-${ARCH}" in
+    darwin-arm64|linux-amd64) ;;
+    *) echo "No prebuilt archive for ${OS}-${ARCH}; build from source with: make standalone-package" >&2; exit 1 ;;
   esac
   PKG="doc-pointers-${OS}-${ARCH}"
   BASE="https://github.com/the-robot-lives/doc-pointers/releases/latest/download"
@@ -32,7 +37,11 @@ sh -eu -c '
   trap "rm -rf \"$TMP\"" EXIT
   curl -fsSL "${BASE}/${PKG}.tar.gz" -o "${TMP}/${PKG}.tar.gz"
   curl -fsSL "${BASE}/SHA256SUMS" -o "${TMP}/SHA256SUMS"
-  (cd "$TMP" && (sha256sum -c --ignore-missing SHA256SUMS 2>/dev/null || shasum -a 256 -c --ignore-missing SHA256SUMS))
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "$TMP" && sha256sum --ignore-missing -c SHA256SUMS)
+  else
+    (cd "$TMP" && shasum -a 256 --ignore-missing -c SHA256SUMS)
+  fi
   rm -rf "$INSTALL_HOME"
   mkdir -p "$INSTALL_HOME" "$BIN_DIR"
   tar -xzf "${TMP}/${PKG}.tar.gz" -C "$INSTALL_HOME" --strip-components=1

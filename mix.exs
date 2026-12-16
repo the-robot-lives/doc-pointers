@@ -19,8 +19,8 @@ defmodule DocPointers.MixProject do
       doc_pointers: [
         include_executables_for: [:unix],
         include_erts: true,
-        applications: [runtime_tools: :permanent],
-        steps: [:assemble, :tar]
+        applications: [doc_pointers: :load, runtime_tools: :permanent],
+        steps: [:assemble]
       ]
     ]
   end

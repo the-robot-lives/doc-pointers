@@ -15,17 +15,28 @@ defmodule DocPointers.Release do
   MCP write configuration.
   """
   def boot!(opts \\ []) do
-    if root = opts[:root] do
+    root = opts[:root]
+
+    if root do
       Application.put_env(:doc_pointers, :boot_root, root)
     end
 
-    try do
-      {:ok, _} = Application.ensure_all_started(:doc_pointers)
-    after
-      Application.delete_env(:doc_pointers, :boot_root)
-    end
+    started =
+      try do
+        {:ok, started} = Application.ensure_all_started(:doc_pointers)
+        started
+      after
+        Application.delete_env(:doc_pointers, :boot_root)
+      end
 
-    Runtime.configure!(Keyword.delete(opts, :root))
+    configure_opts =
+      if root && :doc_pointers not in started do
+        opts
+      else
+        Keyword.delete(opts, :root)
+      end
+
+    Runtime.configure!(configure_opts)
   end
 
   @doc """
@@ -36,7 +47,7 @@ defmodule DocPointers.Release do
     opts = Runtime.parse(args)
     boot!(opts)
     Runtime.start_stdio!()
-    print_standalone_stdio_banner!(opts)
+    print_standalone_stdio_banner!()
     Process.sleep(:infinity)
   end
 
@@ -64,12 +75,8 @@ defmodule DocPointers.Release do
   end
 
   @doc false
-  def print_standalone_stdio_banner!(opts) do
-    root =
-      (opts[:root] || System.get_env("DOC_POINTERS_ROOT") ||
-         Application.get_env(:doc_pointers, :root) || File.cwd!())
-      |> Path.expand()
-
+  def print_standalone_stdio_banner!(_opts \\ []) do
+    root = DocPointers.Store.root()
     IO.puts(:stderr, "doc-pointers MCP ready on stdio (root: #{root})")
   end
 end

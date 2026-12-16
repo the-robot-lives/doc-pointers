@@ -9,6 +9,7 @@ defmodule DocPointers.ReleaseTest do
 
   setup do
     original_writes = Application.get_env(:doc_pointers, :mcp_writes)
+    original_root = Store.root()
 
     root =
       Path.join(System.tmp_dir!(), "doc_pointers_release_#{System.unique_integer([:positive])}")
@@ -17,6 +18,8 @@ defmodule DocPointers.ReleaseTest do
     Store.set_root(root)
 
     on_exit(fn ->
+      Store.set_root(original_root)
+
       if is_nil(original_writes) do
         Application.delete_env(:doc_pointers, :mcp_writes)
       else
@@ -29,21 +32,40 @@ defmodule DocPointers.ReleaseTest do
     {:ok, root: root}
   end
 
-  test "boot!/1 configures mcp_writes without Mix and cleans up :boot_root", %{root: root} do
-    assert :ok = Release.boot!(root: root, write: true)
-    assert Application.get_env(:doc_pointers, :mcp_writes) == true
-    assert Application.get_env(:doc_pointers, :boot_root) == nil
+  test "boot!/1 configures Store root and mcp_writes without Mix and cleans up :boot_root", %{
+    root: root
+  } do
+    other_root =
+      Path.join(
+        System.tmp_dir!(),
+        "doc_pointers_release_other_#{System.unique_integer([:positive])}"
+      )
 
-    assert :ok = Release.boot!(write: false)
-    assert Application.get_env(:doc_pointers, :mcp_writes) == false
+    File.mkdir_p!(other_root)
+
+    try do
+      assert Store.root() == Path.expand(root)
+
+      assert :ok = Release.boot!(root: other_root, write: true)
+      assert Store.root() == Path.expand(other_root)
+      assert Application.get_env(:doc_pointers, :mcp_writes) == true
+      assert Application.get_env(:doc_pointers, :boot_root) == nil
+
+      assert :ok = Release.boot!(write: false)
+      assert Store.root() == Path.expand(other_root)
+      assert Application.get_env(:doc_pointers, :mcp_writes) == false
+    after
+      Store.set_root(root)
+      File.rm_rf!(other_root)
+    end
   end
 
-  test "print_standalone_stdio_banner!/1 writes only to stderr", %{root: root} do
+  test "print_standalone_stdio_banner!/1 writes active Store root to stderr only", %{root: root} do
     stdout =
       capture_io(fn ->
         stderr =
           capture_io(:stderr, fn ->
-            Release.print_standalone_stdio_banner!(root: root)
+            Release.print_standalone_stdio_banner!(root: "/ignored/override")
           end)
 
         send(self(), {:stderr, stderr})

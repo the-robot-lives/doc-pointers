@@ -13,6 +13,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -22,6 +23,9 @@ jobs:
   build:
     name: standalone ${{ matrix.target_os }}-${{ matrix.target_arch }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -89,9 +93,64 @@ jobs:
           pkg="$tmp/doc-pointers-${{ matrix.target_os }}-${{ matrix.target_arch }}"
           sample="$tmp/sample"
           mkdir -p "$sample"
-          PATH="/usr/bin:/bin" "$pkg/bin/doc-pointers" --help >/dev/null
-          PATH="/usr/bin:/bin" "$pkg/bin/doc-pointers-mcp" --help >/dev/null
-          PATH="/usr/bin:/bin" "$pkg/bin/doc-pointers" build --root "$sample" >/dev/null
+          cat <<'EOF' > "$sample/sample.ex"
+          defmodule Sample do
+            # 〚🔧:550e8400-e29b-51d4-a716-446655440000〛 Sample.hello :: Smoke-test marker
+            def hello, do: :ok
+          end
+          EOF
+
+          PATH="/usr/bin:/bin" "$pkg/bin/doc-pointers" --help
+          PATH="/usr/bin:/bin" "$pkg/bin/doc-pointers-mcp" --help
+
+          build_out="$(PATH="/usr/bin:/bin" "$pkg/bin/doc-pointers" build --root "$sample" --write)"
+          echo "$build_out"
+          test -s "$sample/.meta/pointers.yaml"
+          grep -q "550e8400-e29b-51d4-a716-446655440000" "$sample/.meta/pointers.yaml"
+
+          mcp_out="$(python3 - "$pkg/bin/doc-pointers-mcp" "$sample" <<'PY'
+          import os, select, subprocess, sys
+
+          cmd = [sys.argv[1], "--root", sys.argv[2]]
+          env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "TMPDIR", "LANG", "LC_ALL")}
+          env["PATH"] = "/usr/bin:/bin"
+          req = (
+              '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{'
+              '"protocolVersion":"2025-11-25","capabilities":{},'
+              '"clientInfo":{"name":"smoke","version":"0.1.0"}}}\n'
+          )
+          proc = subprocess.Popen(
+              cmd,
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              env=env,
+              text=True,
+          )
+          try:
+              proc.stdin.write(req)
+              proc.stdin.flush()
+              ready, _, _ = select.select([proc.stdout], [], [], 30.0)
+              if not ready:
+                  raise RuntimeError("timed out waiting for MCP initialize response")
+              line = proc.stdout.readline()
+              proc.stdin.close()
+              proc.wait(timeout=15)
+          except Exception:
+              proc.kill()
+              stderr = proc.stderr.read()
+              sys.stderr.write(stderr)
+              raise
+          stderr = proc.stderr.read()
+          if stderr:
+              sys.stderr.write(stderr)
+          if not line:
+              raise RuntimeError(f"empty MCP stdout (exit={proc.returncode})")
+          sys.stdout.write(line)
+          PY
+          )"
+          echo "$mcp_out"
+          printf '%s\n' "$mcp_out" | grep -q '"doc_pointers"'
 
       - name: Upload standalone archive
         uses: actions/upload-artifact@v4
@@ -106,6 +165,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
 
     steps:
       - name: Download standalone archives
