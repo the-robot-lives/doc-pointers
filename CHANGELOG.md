@@ -2,6 +2,9 @@
 
 Dated work log — newest first. One line per landed change, extended in place as it progresses (` → develop`, ` → stage`, ` → main`).
 
+## 2026-12-16
+- feat(release): standalone zero-Mix OTP release (`DocPointers.Release`/`DocPointers.CLI`), `bin/doc-pointers-mcp` launcher, Rust CLI release-first resolution, GitHub Release workflow & `INSTALL.md` — PR #34 → develop, → stage, → main (#35/#36)
+
 ## 2026-11-30
 - feat(mcp): hosted MCP deployment — delegated bearer auth, Dockerfile, vendored helm chart; fix(mcp-auth): browser-bootstrap primary, token endpoint fallback (#32) → develop → main (#33)
 ## 2026-10-28
