@@ -12,10 +12,20 @@ defmodule DocPointers.MCP.Tools.List do
     field(:class, :string, description: "Filter to pointers belonging to this class/module")
     field(:limit, :integer, description: "Maximum number of results (default 50, max 500)")
     field(:offset, :integer, description: "Pagination offset (default 0)")
+
+    field(:root, :string,
+      description:
+        "Absolute project root to operate on (must lie inside an allowed root); " <>
+          "default: the server root, or the project owning an absolute path argument"
+    )
   end
 
   @impl true
-  def call(args, _ctx) do
+  def call(args, ctx) do
+    DocPointers.Roots.with_root(args, [:file_prefix], &do_call(&1, ctx))
+  end
+
+  defp do_call(args, _ctx) do
     limit = min(args[:limit] || 50, 500)
     offset = max(args[:offset] || 0, 0)
 

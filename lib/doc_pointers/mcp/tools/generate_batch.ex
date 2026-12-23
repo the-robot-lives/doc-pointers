@@ -17,6 +17,12 @@ defmodule DocPointers.MCP.Tools.GenerateBatch do
     annotations: [destructive_hint: true]
 
   input do
+    field(:root, :string,
+      description:
+        "Absolute project root for every entry (must lie inside an allowed root); " <>
+          "default: the server root, or per entry the project owning an absolute location"
+    )
+
     field(:entries, {:array, :object}, required: true) do
       field(:name, :string,
         required: true,
@@ -60,13 +66,13 @@ defmodule DocPointers.MCP.Tools.GenerateBatch do
     entries = args[:entries] || args["entries"]
 
     if is_list(entries) and entries != [] do
-      root = DocPointers.Store.root()
+      root_arg = args[:root] || args["root"]
 
       {registered, failed} =
         entries
         |> Enum.with_index()
         |> Enum.reduce({[], []}, fn {entry, idx}, {ok, bad} ->
-          case process_entry(entry, idx, root) do
+          case process_entry_in_root(entry, idx, root_arg) do
             {:ok, result} -> {[result | ok], bad}
             {:error, reason} -> {ok, [reason | bad]}
           end
@@ -84,6 +90,24 @@ defmodule DocPointers.MCP.Tools.GenerateBatch do
        "entries must be a non-empty array of {name, location, kind, class, line, description} objects"}
     end
   end
+
+  # Each entry is routed to the project owning its (absolute) location, or to
+  # the explicit `root`; relative locations resolve against that root.
+  defp process_entry_in_root(entry, idx, root_arg) when is_map(entry) do
+    selector = %{root: root_arg, location: fetch(entry, :location)}
+
+    case DocPointers.Roots.with_root(selector, [:location], fn _ ->
+           process_entry(entry, idx, DocPointers.Store.root())
+         end) do
+      {:error, reason} when is_binary(reason) ->
+        {:error, entry_error(idx, fetch(entry, :name), reason)}
+
+      other ->
+        other
+    end
+  end
+
+  defp process_entry_in_root(entry, idx, _root_arg), do: process_entry(entry, idx, nil)
 
   defp process_entry(entry, idx, root) when is_map(entry) do
     name = fetch(entry, :name)

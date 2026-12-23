@@ -19,6 +19,12 @@ defmodule DocPointers.MCP.Tools.Update do
           "function, logic, component, diagram. Legacy scope emoji accepted."
     )
 
+    field(:root, :string,
+      description:
+        "Absolute project root to operate on (must lie inside an allowed root); " <>
+          "default: the server root, or the project owning an absolute path argument"
+    )
+
     field(:confirm, :boolean,
       description: "Required true unless the server was started with --write"
     )
@@ -27,7 +33,7 @@ defmodule DocPointers.MCP.Tools.Update do
   @impl true
   def call(args, ctx) do
     with :ok <- DocPointers.MCP.Writes.authorize(args, ctx) do
-      do_call(args)
+      DocPointers.Roots.with_root(args, [:file_path], &do_call/1)
     end
   end
 

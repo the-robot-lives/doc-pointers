@@ -12,3 +12,12 @@ cli-test:
 cli-install: cli-build
 	install -d "$(INSTALL_DIR)"
 	install -m 755 rust/target/release/doc-pointers "$(INSTALL_DIR)/doc-pointers"
+
+.PHONY: backend-build backend-status
+
+# Prebuilt Elixir backend used by the Rust CLI (normally built on demand).
+backend-build:
+	$(CARGO) run --quiet --release --manifest-path rust/Cargo.toml --bin doc-pointers -- backend build --force
+
+backend-status:
+	$(CARGO) run --quiet --release --manifest-path rust/Cargo.toml --bin doc-pointers -- backend status

@@ -58,6 +58,28 @@ DOC_POINTERS_PORT=4242 mix doc_pointers.mcp.server --root /path/to/project   # o
 
 `--root` defaults to `DOC_POINTERS_ROOT` or cwd. Add `--write` (or `DOC_POINTERS_MCP_WRITES=1`) to expose generate/update without per-call `confirm=true` — same flag on the HTTP task. The HTTP listener binds to `127.0.0.1` only, with no auth; its MCP endpoint is `http://127.0.0.1:4242/` (or your selected port). Run `mix compile` once so Mix doesn't print to stdout and corrupt the stdio stream. On launch, either task prints connection commands to stderr, leaving the stdio JSON-RPC stream clean.
 
+### Rust CLI backend
+
+`doc-pointers build|annotate|lookup` talk to the Elixir store through a prebuilt
+escript, not `mix`: the first call after a backend source change builds it
+(`MIX_ENV=prod mix escript.build`, ~30 s) into `_build/cli/rel/<fingerprint>/`;
+later calls just run it. Builds are serialized by `_build/cli/build.lock` and
+published by renaming a finished temp dir, so concurrent callers are safe.
+
+```bash
+doc-pointers backend status          # fresh|stale <fingerprint> <path>
+doc-pointers backend build [--force] # (re)build now
+DOC_POINTERS_BACKEND=mix doc-pointers build --check   # old compile-on-demand path
+```
+
+### Serving several roots from one MCP server
+
+`--allow-root PATH` (repeatable) or `DOC_POINTERS_ALLOWED_ROOTS=/a:/b` adds
+roots beyond `--root`. Tools accept an optional absolute `root`; an absolute
+`file_path`/`location`/`file_prefix` selects the outermost git project inside
+the allowed root that contains it. Each project gets its own store, so
+submodule routing (`.meta/pointers.yaml` per owning repo) is unchanged.
+
 ## MCP Client Install
 
 Replace `/ABS/doc-pointers` with this checkout and `/ABS/project` with the document root. The launch banner prints these commands with the actual paths and port.

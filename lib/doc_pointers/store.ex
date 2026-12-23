@@ -12,28 +12,55 @@ defmodule DocPointers.Store do
 
   def start_link(opts) do
     root = Keyword.fetch!(opts, :root)
-    GenServer.start_link(__MODULE__, root, name: __MODULE__)
+    GenServer.start_link(__MODULE__, root, name: Keyword.get(opts, :name, __MODULE__))
   end
+
+  @doc false
+  def child_spec(opts) do
+    %{
+      id: Keyword.get(opts, :name, __MODULE__),
+      start: {__MODULE__, :start_link, [opts]}
+    }
+  end
+
+  # The API targets the default store unless the caller selected another root's
+  # store for this process (see `DocPointers.Roots.with_root/2`, used by the
+  # MCP tools to serve several project roots from one server).
+  @server_key {__MODULE__, :server}
+
+  @doc false
+  def with_server(server, fun) do
+    previous = Process.get(@server_key)
+    Process.put(@server_key, server)
+
+    try do
+      fun.()
+    after
+      if previous, do: Process.put(@server_key, previous), else: Process.delete(@server_key)
+    end
+  end
+
+  defp server, do: Process.get(@server_key, __MODULE__)
 
   # Monorepo-scale recursive scans can take well over the default 5s.
   @scan_timeout 120_000
 
-  def set_root(root), do: GenServer.call(__MODULE__, {:set_root, root}, @scan_timeout)
-  def root, do: GenServer.call(__MODULE__, :root)
-  def get(uuid), do: GenServer.call(__MODULE__, {:get, uuid})
-  def get_by_token(token), do: GenServer.call(__MODULE__, {:get_by_token, token})
-  def put(pointer), do: GenServer.call(__MODULE__, {:put, pointer})
-  def migrate, do: GenServer.call(__MODULE__, :migrate, @scan_timeout)
-  def update(uuid, updates), do: GenServer.call(__MODULE__, {:update, uuid, updates})
-  def all, do: GenServer.call(__MODULE__, :all)
-  def token_exists?(token), do: GenServer.call(__MODULE__, {:token_exists?, token})
-  def snapshot, do: GenServer.call(__MODULE__, :snapshot, @scan_timeout)
+  def set_root(root), do: GenServer.call(server(), {:set_root, root}, @scan_timeout)
+  def root, do: GenServer.call(server(), :root)
+  def get(uuid), do: GenServer.call(server(), {:get, uuid})
+  def get_by_token(token), do: GenServer.call(server(), {:get_by_token, token})
+  def put(pointer), do: GenServer.call(server(), {:put, pointer})
+  def migrate, do: GenServer.call(server(), :migrate, @scan_timeout)
+  def update(uuid, updates), do: GenServer.call(server(), {:update, uuid, updates})
+  def all, do: GenServer.call(server(), :all)
+  def token_exists?(token), do: GenServer.call(server(), {:token_exists?, token})
+  def snapshot, do: GenServer.call(server(), :snapshot, @scan_timeout)
 
   def reconcile(records, write? \\ false),
-    do: GenServer.call(__MODULE__, {:reconcile, records, write?}, @scan_timeout)
+    do: GenServer.call(server(), {:reconcile, records, write?}, @scan_timeout)
 
   def list(opts \\ []) do
-    GenServer.call(__MODULE__, {:list, opts})
+    GenServer.call(server(), {:list, opts})
   end
 
   # -- Server --
@@ -126,7 +153,7 @@ defmodule DocPointers.Store do
     pointers =
       state.pointers
       |> Map.values()
-      |> maybe_filter_prefix(opts[:file_prefix])
+      |> maybe_filter_prefix(opts[:file_prefix], state.store_membership)
       |> maybe_filter_class(opts[:class])
       |> Enum.sort_by(& &1.created_at)
 
@@ -490,7 +517,7 @@ defmodule DocPointers.Store do
 
   # Walk Git's index for gitlinks instead of spawning a shell for every
   # `git submodule foreach` level. The latter takes minutes in large nested
-  # monorepos. Only initialized submodules have a .git entry and a store.
+  # monorepos. Initialized submodules (and populated gitlink dirs) get a store.
   defp detect_submodules(root) do
     case gitlinks(root) do
       {:ok, links} ->
@@ -509,17 +536,37 @@ defmodule DocPointers.Store do
     else
       path = Path.join(root, relative)
 
-      if File.exists?(Path.join(path, ".git")) do
-        nested =
-          case gitlinks(path) do
-            {:ok, links} -> Enum.flat_map(links, &collect_gitlink(root, Path.join(relative, &1)))
-            :error -> []
-          end
+      cond do
+        File.exists?(Path.join(path, ".git")) ->
+          nested =
+            case gitlinks(path) do
+              {:ok, links} ->
+                Enum.flat_map(links, &collect_gitlink(root, Path.join(relative, &1)))
 
-        [relative | nested]
-      else
-        []
+              :error ->
+                []
+            end
+
+          [relative | nested]
+
+        # A gitlink whose checkout was populated outside `git submodule`
+        # (no .git entry) is still its own repo: owning its files here keeps
+        # them out of the parent's store. Its own gitlinks are unreadable
+        # without a git dir, so nesting stops. An empty dir (a genuinely
+        # uninitialized submodule) holds no files and gets no store.
+        populated_dir?(path) ->
+          [relative]
+
+        true ->
+          []
       end
+    end
+  end
+
+  defp populated_dir?(path) do
+    case File.ls(path) do
+      {:ok, [_ | _]} -> true
+      _ -> false
     end
   end
 
@@ -624,10 +671,16 @@ defmodule DocPointers.Store do
     end
   end
 
-  defp maybe_filter_prefix(pointers, nil), do: pointers
+  defp maybe_filter_prefix(pointers, nil, _membership), do: pointers
 
-  defp maybe_filter_prefix(pointers, prefix) do
-    Enum.filter(pointers, fn p -> p.file_path && String.starts_with?(p.file_path, prefix) end)
+  # Stored paths are relative to the owning (submodule) store; the prefix is
+  # root-relative, so match either form (submodule paths were unlistable).
+  defp maybe_filter_prefix(pointers, prefix, membership) do
+    Enum.filter(pointers, fn p ->
+      p.file_path &&
+        (String.starts_with?(p.file_path, prefix) or
+           String.starts_with?(prefix_path(Map.get(membership, p.uuid, ""), p.file_path), prefix))
+    end)
   end
 
   defp maybe_filter_class(pointers, nil), do: pointers

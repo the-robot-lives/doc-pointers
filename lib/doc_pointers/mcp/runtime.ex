@@ -7,7 +7,7 @@ defmodule DocPointers.MCP.Runtime do
   def parse(args) do
     {opts, _rest, _invalid} =
       OptionParser.parse(args,
-        strict: [root: :string, port: :integer, write: :boolean],
+        strict: [root: :string, allow_root: :keep, port: :integer, write: :boolean],
         aliases: [w: :write]
       )
 
@@ -38,6 +38,12 @@ defmodule DocPointers.MCP.Runtime do
     end
 
     Application.put_env(:doc_pointers, :mcp_writes, writes_enabled?(opts))
+
+    case Keyword.get_values(opts, :allow_root) do
+      [] -> :ok
+      roots -> Application.put_env(:doc_pointers, :allowed_roots, Enum.map(roots, &Path.expand/1))
+    end
+
     :ok
   end
 

@@ -17,17 +17,25 @@ defmodule DocPointers.MCP.Tools.Lookup do
 
     field(:file_path, :string, description: "Root-relative source path")
     field(:function_name, :string, description: "Function/name to search for")
+
+    field(:root, :string,
+      description:
+        "Absolute project root to operate on (must lie inside an allowed root); " <>
+          "default: the server root, or the project owning an absolute path argument"
+    )
   end
 
   @impl true
   def call(args, _ctx) do
-    snapshot = Store.snapshot()
+    DocPointers.Roots.with_root(args, [:file_path], fn args ->
+      snapshot = Store.snapshot()
 
-    with {:ok, selector} <- selector(args) do
-      records = Enum.filter(snapshot.records, &matches?(&1, selector))
-      results = Enum.map(records, &with_snippets(&1, snapshot.root))
-      {:ok, %{results: results, count: length(results)}}
-    end
+      with {:ok, selector} <- selector(args) do
+        records = Enum.filter(snapshot.records, &matches?(&1, selector))
+        results = Enum.map(records, &with_snippets(&1, snapshot.root))
+        {:ok, %{results: results, count: length(results), root: snapshot.root}}
+      end
+    end)
   end
 
   defp selector(args) do

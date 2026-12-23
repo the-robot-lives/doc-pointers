@@ -39,6 +39,12 @@ defmodule DocPointers.MCP.Tools.Generate do
       description: "Override the auto-derived name (default: file_path::function_name)"
     )
 
+    field(:root, :string,
+      description:
+        "Absolute project root to operate on (must lie inside an allowed root); " <>
+          "default: the server root, or the project owning an absolute path argument"
+    )
+
     field(:confirm, :boolean,
       description: "Required true unless the server was started with --write"
     )
@@ -49,19 +55,23 @@ defmodule DocPointers.MCP.Tools.Generate do
   @impl true
   def call(args, ctx) do
     with :ok <- DocPointers.MCP.Writes.authorize(args, ctx) do
-      register(%{
-        base_name:
-          args[:name_override] ||
-            DocPointers.UUID5.build_annotation_name(args.file_path, args.function_name),
-        file_path: args.file_path,
-        kind: args[:kind],
-        class: args[:class],
-        function: args.function_name,
-        line: args[:line],
-        description: args.description,
-        salt: args[:salt]
-      })
+      DocPointers.Roots.with_root(args, [:file_path], &do_call/1)
     end
+  end
+
+  defp do_call(args) do
+    register(%{
+      base_name:
+        args[:name_override] ||
+          DocPointers.UUID5.build_annotation_name(args.file_path, args.function_name),
+      file_path: args.file_path,
+      kind: args[:kind],
+      class: args[:class],
+      function: args.function_name,
+      line: args[:line],
+      description: args.description,
+      salt: args[:salt]
+    })
   end
 
   @doc """

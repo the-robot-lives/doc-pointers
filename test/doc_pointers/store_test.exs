@@ -328,6 +328,53 @@ defmodule DocPointers.StoreTest do
       assert File.exists?(Path.join([root, "libs", "nested", ".meta", "pointers.yaml"]))
       refute File.exists?(Path.join([root, ".meta", "pointers.yaml"]))
     end
+
+    test "a populated gitlink dir without .git still owns its files", %{root: root} do
+      git = fn args, dir ->
+        {out, 0} =
+          System.cmd("git", ["-c", "protocol.file.allow=always" | args],
+            cd: dir,
+            stderr_to_stdout: true,
+            env: [
+              {"GIT_AUTHOR_NAME", "t"},
+              {"GIT_AUTHOR_EMAIL", "t@t"},
+              {"GIT_COMMITTER_NAME", "t"},
+              {"GIT_COMMITTER_EMAIL", "t@t"}
+            ]
+          )
+
+        out
+      end
+
+      origin = Path.join(Path.dirname(root), Path.basename(root) <> "_origin2")
+      File.mkdir_p!(origin)
+      on_exit(fn -> File.rm_rf!(origin) end)
+      git.(["init", "-q"], origin)
+      File.write!(Path.join(origin, "README"), "x")
+      git.(["add", "."], origin)
+      git.(["commit", "-qm", "init"], origin)
+
+      git.(["init", "-q"], root)
+      git.(["submodule", "add", "-q", origin, "libs/copied"], root)
+      git.(["submodule", "add", "-q", origin, "libs/empty"], root)
+      # Simulate a checkout populated outside `git submodule` (manual copy) and
+      # a genuinely uninitialized one (empty dir); both keep their gitlink.
+      File.rm_rf!(Path.join([root, "libs", "copied", ".git"]))
+      File.rm_rf!(Path.join([root, "libs", "empty"]))
+      File.mkdir_p!(Path.join([root, "libs", "empty"]))
+
+      Store.set_root(root)
+      Store.put(make_pointer("gl-1", "𓀀𓀻𓃉𓏧", file_path: "libs/copied/lib/a.ex"))
+      Store.put(make_pointer("gl-2", "𓀀𓀻𓃉𓏨", file_path: "libs/empty/lib/b.ex"))
+
+      assert Store.get("gl-1").file_path == "lib/a.ex"
+      assert File.exists?(Path.join([root, "libs", "copied", ".meta", "pointers.yaml"]))
+      # Root-relative prefixes list submodule-store pointers too.
+      assert {[%{uuid: "gl-1"}], 1} = Store.list(file_prefix: "libs/copied/")
+      # Empty (uninitialized) gitlink: no store of its own, parent keeps it.
+      assert Store.get("gl-2").file_path == "libs/empty/lib/b.ex"
+      assert File.exists?(Path.join([root, ".meta", "pointers.yaml"]))
+    end
   end
 
   describe "migrate" do

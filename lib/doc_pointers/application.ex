@@ -13,7 +13,10 @@ defmodule DocPointers.Application do
         File.cwd!()
 
     children = [
-      {DocPointers.Store, root: root}
+      {DocPointers.Store, root: root},
+      # Extra project roots served by one MCP server (see DocPointers.Roots).
+      {Registry, keys: :unique, name: DocPointers.StoreRegistry},
+      {DynamicSupervisor, strategy: :one_for_one, name: DocPointers.StoreSupervisor}
     ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: DocPointers.Supervisor)

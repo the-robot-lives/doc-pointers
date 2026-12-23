@@ -354,6 +354,7 @@ fn main() {
         Some("uuid5" | "new") => uuid5_command(&args[1..]),
         Some("lookup") => lookup_command(&args[1..]),
         Some("hook") => install_command(&args[1..], true),
+        Some("backend") => backend_command(&args[1..]),
         Some("-h" | "--help" | "help") => {
             print_help();
             return;
@@ -2061,6 +2062,7 @@ Commands:
   doc-pointers annotate           report unmarked public functions
   doc-pointers annotate --write   insert typed function markers, reconcile
   doc-pointers hook               install pre-commit build --check hook
+  doc-pointers backend status|build [--force]  prebuilt Elixir backend
 
 Canonical Markdown link: [label](deeplink:〚🔧:𓳔𔐮𔘟𔄵〛)
 Expanded target: path:line?pointer=UUID
@@ -3006,7 +3008,7 @@ fn backend_reconcile(root: &Path, records: &[Value], write: bool) -> Result<bool
         .ok_or_else(|| "backend reconcile omitted changed flag".to_string())
 }
 
-fn backend_request(root: &Path, request: &Value) -> Result<Value, String> {
+fn backend_project() -> Result<PathBuf, String> {
     let project = env::var_os("DOC_POINTERS_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(built_project_path);
@@ -3016,10 +3018,36 @@ fn backend_request(root: &Path, request: &Value) -> Result<Value, String> {
             project.display()
         ));
     }
-    let mut child = Command::new("mix")
-        .args(["doc_pointers.cli", "--root"])
-        .arg(root)
-        .current_dir(&project)
+    Ok(project)
+}
+
+/// `DOC_POINTERS_BACKEND=mix` keeps the old compile-on-demand path (useful
+/// while editing the backend); the default runs the prebuilt release.
+fn backend_uses_mix() -> bool {
+    env::var("DOC_POINTERS_BACKEND")
+        .map(|v| v == "mix")
+        .unwrap_or(false)
+}
+
+fn backend_request(root: &Path, request: &Value) -> Result<Value, String> {
+    let project = backend_project()?;
+    let mut command = if backend_uses_mix() {
+        let mut command = Command::new("mix");
+        command
+            .args(["doc_pointers.cli", "--root"])
+            .arg(root)
+            .current_dir(&project);
+        command
+    } else {
+        let script = ensure_backend_release(&project, false)?;
+        let mut command = Command::new(backend_escript_runner(&script));
+        command.arg(&script).env(
+            "DOC_POINTERS_CLI_ROOT",
+            fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+        );
+        command
+    };
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -3055,6 +3083,267 @@ fn backend_request(root: &Path, request: &Value) -> Result<Value, String> {
             .to_string());
     }
     Ok(response)
+}
+
+// -- Prebuilt backend release --
+//
+// Every backend call used to run `mix doc_pointers.cli`, i.e. compile-check the
+// project in the shared dev `_build` on each call. Concurrent callers raced in
+// that build (e.g. rebar3 failing on :idna) and each call paid mix startup.
+// Now the backend is a `MIX_ENV=prod mix escript.build` artifact, built once per
+// source fingerprint into `_build/cli/rel/<fingerprint>/doc_pointers` and run
+// with the `escript` of the Erlang install that built it (recorded next to it
+// in `erl_root`). An escript rather than a release: it is read as data by an
+// already-trusted interpreter, so no freshly written executable is exec'd
+// (macOS policy checks can stall the first exec of a new binary for minutes).
+//
+// Concurrency: a complete release directory is immutable and only ever appears
+// via rename from a private temp dir, so readers never see a partial build.
+// Builders serialize on an exclusive lock (`_build/cli/build.lock`, flock
+// semantics, released automatically if the builder dies) and re-check after
+// acquiring it, so N concurrent stale callers produce exactly one build.
+
+const BACKEND_RELEASE: &str = "doc_pointers";
+const BACKEND_RELEASES_KEPT: usize = 3;
+
+fn backend_cli_dir(project: &Path) -> PathBuf {
+    project.join("_build").join("cli")
+}
+
+/// Content fingerprint of everything that goes into the release. Content, not
+/// mtimes, so copies/checkouts that preserve timestamps still rebuild.
+fn backend_fingerprint(project: &Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    for name in ["mix.exs", "mix.lock", ".tool-versions"] {
+        let path = project.join(name);
+        if path.is_file() {
+            files.push(path);
+        }
+    }
+    for dir in ["lib", "config", "rel", "priv"] {
+        collect_fingerprint_files(&project.join(dir), &mut files)?;
+    }
+    files.sort();
+    // FNV-1a 64: deterministic across processes and toolchains.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    for path in &files {
+        let rel = path.strip_prefix(project).unwrap_or(path);
+        feed(rel.to_string_lossy().as_bytes());
+        feed(&[0]);
+        let content = fs::read(path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        feed(&(content.len() as u64).to_le_bytes());
+        feed(&content);
+    }
+    Ok(format!("{hash:016x}"))
+}
+
+fn collect_fingerprint_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        let file_type = entry.file_type().map_err(|error| error.to_string())?;
+        if file_type.is_dir() {
+            collect_fingerprint_files(&path, files)?;
+        } else if file_type.is_file() {
+            files.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn backend_release_executable(release_dir: &Path) -> PathBuf {
+    release_dir.join(BACKEND_RELEASE)
+}
+
+/// `escript` from the Erlang install recorded at build time, else from PATH.
+fn backend_escript_runner(script: &Path) -> PathBuf {
+    script
+        .parent()
+        .and_then(|dir| fs::read_to_string(dir.join("erl_root")).ok())
+        .map(|root| PathBuf::from(root.trim()).join("bin").join("escript"))
+        .filter(|runner| runner.is_file())
+        .unwrap_or_else(|| PathBuf::from("escript"))
+}
+
+/// Return the release executable for the current sources, building it first
+/// when missing (or always, with `force`). Safe to call concurrently.
+fn ensure_backend_release(project: &Path, force: bool) -> Result<PathBuf, String> {
+    let fingerprint = backend_fingerprint(project)?;
+    let releases = backend_cli_dir(project).join("rel");
+    let release_dir = releases.join(&fingerprint);
+    let executable = backend_release_executable(&release_dir);
+    if !force && executable.is_file() {
+        return Ok(executable);
+    }
+
+    fs::create_dir_all(&releases)
+        .map_err(|error| format!("could not create {}: {error}", releases.display()))?;
+    let lock_path = backend_cli_dir(project).join("build.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|error| format!("could not open {}: {error}", lock_path.display()))?;
+    lock.lock()
+        .map_err(|error| format!("could not lock {}: {error}", lock_path.display()))?;
+
+    // Another caller may have finished the build while this one waited.
+    if !force && executable.is_file() {
+        return Ok(executable);
+    }
+
+    // Under the lock no other builder is active: leftover temp dirs are orphans.
+    remove_backend_temp_dirs(&releases);
+    let temp_dir = releases.join(format!(".{fingerprint}.tmp.{}", std::process::id()));
+    let log_path = backend_cli_dir(project).join("build.log");
+    let result = build_backend_release(project, &temp_dir, &log_path).and_then(|()| {
+        if !backend_release_executable(&temp_dir).is_file() {
+            return Err(format!(
+                "backend release build produced no executable; see {}",
+                log_path.display()
+            ));
+        }
+        if release_dir.exists() {
+            // Forced rebuild of an existing fingerprint: move the old copy
+            // aside first so the final rename still lands atomically.
+            let stale = releases.join(format!(".{fingerprint}.old.{}", std::process::id()));
+            fs::rename(&release_dir, &stale).map_err(|error| error.to_string())?;
+            let _ = fs::remove_dir_all(&stale);
+        }
+        fs::rename(&temp_dir, &release_dir).map_err(|error| {
+            format!(
+                "could not publish backend release {}: {error}",
+                release_dir.display()
+            )
+        })
+    });
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+    result?;
+    prune_backend_releases(&releases, &fingerprint);
+    drop(lock);
+    Ok(executable)
+}
+
+fn build_backend_release(project: &Path, temp_dir: &Path, log_path: &Path) -> Result<(), String> {
+    let log = fs::File::create(log_path)
+        .map_err(|error| format!("could not create {}: {error}", log_path.display()))?;
+    let log_err = log.try_clone().map_err(|error| error.to_string())?;
+    eprintln!(
+        "doc-pointers: building backend escript (one-time per source change; log: {})",
+        log_path.display()
+    );
+    fs::create_dir_all(temp_dir)
+        .map_err(|error| format!("could not create {}: {error}", temp_dir.display()))?;
+    let status = Command::new("mix")
+        .arg("escript.build")
+        .current_dir(project)
+        .env("MIX_ENV", "prod")
+        .env(
+            "DOC_POINTERS_ESCRIPT_PATH",
+            backend_release_executable(temp_dir),
+        )
+        // Private build root: never contends with dev/test `_build` users.
+        .env("MIX_BUILD_ROOT", backend_cli_dir(project).join("build"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_err))
+        .status()
+        .map_err(|error| format!("could not run mix to build the backend: {error}"))?;
+    if status.success() {
+        // Pin the runtime to the Erlang that compiled the beams.
+        let output = Command::new("erl")
+            .args([
+                "-noshell",
+                "-eval",
+                "io:put_chars(code:root_dir()), halt().",
+            ])
+            .current_dir(project)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|error| format!("could not run erl: {error}"))?;
+        if output.status.success() {
+            fs::write(temp_dir.join("erl_root"), &output.stdout)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    } else {
+        let tail = fs::read_to_string(log_path).unwrap_or_default();
+        let tail: Vec<&str> = tail.lines().rev().take(15).collect();
+        Err(format!(
+            "backend release build failed ({status}); log {}:\n{}",
+            log_path.display(),
+            tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+        ))
+    }
+}
+
+fn remove_backend_temp_dirs(releases: &Path) {
+    if let Ok(entries) = fs::read_dir(releases) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+
+/// Keep the newest few releases: a concurrent reader may still be running an
+/// older one that was current a moment ago.
+fn prune_backend_releases(releases: &Path, current: &str) {
+    let Ok(entries) = fs::read_dir(releases) else {
+        return;
+    };
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            !name.starts_with('.') && name != current
+        })
+        .filter_map(|entry| {
+            let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
+            Some((modified, entry.path()))
+        })
+        .collect();
+    dirs.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    for (_, path) in dirs.into_iter().skip(BACKEND_RELEASES_KEPT - 1) {
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
+fn backend_command(args: &[String]) -> Result<(), String> {
+    let project = backend_project()?;
+    match args.first().map(String::as_str) {
+        Some("build") => {
+            let force = args.iter().any(|arg| arg == "--force");
+            let executable = ensure_backend_release(&project, force)?;
+            println!("{}", executable.display());
+            Ok(())
+        }
+        Some("status") | None => {
+            let fingerprint = backend_fingerprint(&project)?;
+            let executable =
+                backend_release_executable(&backend_cli_dir(&project).join("rel").join(&fingerprint));
+            let state = if executable.is_file() { "fresh" } else { "stale" };
+            println!("{state} {fingerprint} {}", executable.display());
+            Ok(())
+        }
+        Some(other) => Err(format!(
+            "unknown backend subcommand: {other}\nusage: doc-pointers backend [status|build [--force]]"
+        )),
+    }
 }
 
 fn built_project_path() -> PathBuf {

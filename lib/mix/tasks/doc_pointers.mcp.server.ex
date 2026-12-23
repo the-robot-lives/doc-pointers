@@ -15,6 +15,9 @@ defmodule Mix.Tasks.DocPointers.Mcp.Server do
 
     * `--port` - HTTP port (default 4242, or DOC_POINTERS_PORT env)
     * `--root` - Project root for .meta/ storage (default DOC_POINTERS_ROOT env or cwd)
+    * `--allow-root` - Extra project root the tools may target (repeatable;
+      or `:`-separated DOC_POINTERS_ALLOWED_ROOTS). Tools select it with an
+      absolute `root`/`file_path`; see `DocPointers.Roots`
     * `--write` - List and allow generate/update without `confirm=true`
       (or set DOC_POINTERS_MCP_WRITES=1)
 
